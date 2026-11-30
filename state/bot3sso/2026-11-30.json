@@ -1,0 +1,13 @@
+{
+ "day": "2026-11-30",
+ "notes": [
+  "15:46 Cena 734.71; akt\u012bvi: neviens; paliek bez poz\u012bcijas."
+ ],
+ "trade": null,
+ "done": true,
+ "price": 734.71,
+ "rules_before": {},
+ "rules_after": {},
+ "equity": 40000.0,
+ "action": "paliek bez poz\u012bcijas"
+}
