@@ -1,0 +1,18 @@
+{
+ "day": "2026-12-14",
+ "notes": [
+  "15:46 Cena 700.25; akt\u012bvi: IBS; p\u0113rk 145 VOO sl\u0113gum\u0101."
+ ],
+ "trade": null,
+ "done": true,
+ "price": 700.25,
+ "rules_before": {
+  "IBS": 1
+ },
+ "rules_after": {
+  "IBS": 2
+ },
+ "equity": 95379.37,
+ "order_id": "95e2eb4c-4c27-4e37-9eae-fcd07971a6cc",
+ "action": "p\u0113rk 145 VOO sl\u0113gum\u0101"
+}
