@@ -1,0 +1,18 @@
+{
+ "day": "2026-12-15",
+ "notes": [
+  "15:46 Cena 692.39; akt\u012bvi: IBS; p\u0113rk 701 SSO sl\u0113gum\u0101."
+ ],
+ "trade": null,
+ "done": true,
+ "price": 692.39,
+ "rules_before": {
+  "IBS": 2
+ },
+ "rules_after": {
+  "IBS": 3
+ },
+ "equity": 40000.0,
+ "order_id": "234d2aa7-ed90-4b25-8dcf-d39ed9d88f36",
+ "action": "p\u0113rk 701 SSO sl\u0113gum\u0101"
+}
