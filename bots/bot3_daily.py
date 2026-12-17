@@ -1,15 +1,15 @@
 """Bot 3: daily mean reversion on SPY (IBS < 0.2, Connors RSI(2) < 10 above the 200-day average). PAPER ONLY.
 
 Rule (rules.b3_step, fixed before testing): each trading day at ~15:46 New York, using the current price as
-"today's close": the bot is long SPY while ANY of the three rules is active, flat otherwise. Orders are
-market-on-close (Alpaca accepts them until 15:50), so fills are at the official 16:00 close. Long only, no stop
+"today's close": the bot is long SPY while ANY of the three rules is active, flat otherwise. The order is a plain
+market order at 15:58:40 (close - 80 s on half days). Until 2026-12-16 it was market-on-close, but Alpaca paper let
+those expire unfilled (the VOO buys of 2026-12-14 and 2026-12-15 got 0 shares). Long only, no stop
 (as in the original rules); position about 98 % of equity, never more.
 State (which rules are active) is kept in state/bot3/rules.json; missed days are replayed with daily closes.
 
 Since 2026-11-21 the bot runs in the SAME paper account as the Williams bot (the user's choice). Williams trades SPY
 and touches only SPY, so this bot trades VOO (a Vanguard S&P 500 fund that moves like SPY; signals still come from
-SPY data). If Williams still holds SPY at 15:46 and uses the buying power, the bot buys what fits at the close and
-the rest with a market order at 15:58:40 (close - 80 s on half days), after Williams has closed.
+SPY data). At 15:58:40 Williams (out at 15:58) and NOISE (out at 15:57) have freed the buying power.
 
 Since 2026-11-22 a second copy runs in its OWN paper account (the user's choice, workflow bot3_sso.yml): same rules,
 but it holds SSO (ProShares Ultra S&P500, 2x the daily move of the S&P 500). Environment: BOT3_SYMBOL=SSO,
@@ -58,10 +58,25 @@ def journal(s):
              f"- Aktīvie noteikumi pēc lēmuma: {', '.join(LABELS[k] for k in st) or 'neviens'}",
              f"- Pozīcija: {s.get('action', '')}"]
     out = ["---", "tags: [trade, paper-bot]", f"date: {s['day']}", "account: paper", f"bot: \"{TITLE}\"", "---",
-           f"# {s['day']} {TITLE}", "", f"Noteikums: pērk {TRADE} slēgumā pēc SPY krituma (IBS, RSI(2)) un pārdod "
+           f"# {s['day']} {TITLE}", "", f"Noteikums: pērk {TRADE} tieši pirms slēguma pēc SPY krituma (IBS, RSI(2)) un pārdod "
            f"pēc atgūšanās. Papīra konts {'kopā ar Williams botu' if SHARED else '(atsevišķs)'}, nav īsta nauda.", ""] + lines
     out += ["", "## Piezīmes"] + ([f"- {x}" for x in s["notes"]] or ["- Nav."])
     return "\n".join(out) + "\n"
+
+
+def send(api, s, side, qty, day):
+    """Market order shortly before the close; the real fill goes into the notes. True when at least one share filled."""
+    o = api.market_order(TRADE, side, qty, f"{OID}-{day}-{side}")
+    s["order_id"] = o["id"]
+    for _ in range(20):
+        o = api.order(o["id"])
+        if o.get("status") in ("filled", "canceled", "expired", "rejected"): break
+        cm.time.sleep(1)
+    got = int(float(o.get("filled_qty") or 0))
+    s["filled"] = dict(side=side, qty=got, price=float(o["filled_avg_price"]) if o.get("filled_avg_price") else None)
+    word = "Nopirktas" if side == "buy" else "Pārdotas"
+    cm.note(s, f"{word} {got} no {qty} {TRADE}" + (f" pie {s['filled']['price']:.2f}." if got else f": orderis {o.get('status')}."))
+    return got > 0
 
 
 def auto(api):
@@ -74,10 +89,10 @@ def auto(api):
         print(day, "jau pabeigts"); return
     close = cm.at(day, sess[1])
     decide = close - pd.Timedelta(minutes=14)                     # 15:46 on a normal day
-    if decide - cm.now() > pd.Timedelta(minutes=150):            # early half-day starts (16:00 UTC) on a normal day
+    if decide - cm.now() > pd.Timedelta(minutes=320):            # a GitHub job lasts at most 350 minutes here
         print(day, f"par agru: lēmums {decide:%H:%M}, šis palaidiens beidzas"); return
-    if cm.now() > close - pd.Timedelta(minutes=11):
-        cm.note(s, "Palaišana nokavēja slēguma rīkojumu termiņu (GitHub kavējās). Šodien nekas nemainās.")
+    if cm.now() > close - pd.Timedelta(minutes=2):
+        cm.note(s, "Palaišana nokavēja dienas slēgumu (GitHub kavējās). Šodien nekas nemainās.")
         s["done"] = True; cm.save(BOT, s, (TITLE, journal)); return
     try:
         cm.sleep_until(decide)
@@ -99,36 +114,32 @@ def auto(api):
         s.update(price=price, rules_before=st, rules_after=new)
         pos = api.position(TRADE)
         qty = int(float(pos["qty"])) if pos else 0
+        order_t = close - pd.Timedelta(seconds=80)                # 15:58:40, after NOISE (15:57) and Williams (15:58)
+        if (new and qty == 0) or (not new and qty > 0):
+            cm.sleep_until(order_t)
         acct = api.account()
         eq = float(acct["equity"])
         tp = api.latest_price(TRADE)
-        bp = float(acct.get("buying_power") or 0)                 # Williams may be using it until 15:58
+        bp = float(acct.get("buying_power") or 0)
         s["equity"] = eq
         want = int(0.98 * eq / tp) if new else 0
         if new and qty == 0:
-            now_qty = min(want, int(0.95 * bp / tp)) if bp > 0 else want
-            if now_qty > 0:
-                o = api.market_order(TRADE, "buy", now_qty, f"{OID}-{day}-buy", tif="cls"); s["order_id"] = o["id"]
-            s["action"] = f"pērk {want} {TRADE} slēgumā"
-            cm.message(f"{NAME}, {pd.Timestamp(day):%d.%m.} (mācību konts, nav īsta nauda): šodien PĒRK {FUND} "
-                       f"slēgumā (~{cm.usd(want * tp)}), jo cena nokritās ({', '.join(LABELS[k] for k in new)}). "
-                       f"Tas turēs, līdz cena atgūsies (parasti 2–7 dienas).")
-            if want > now_qty:
-                rest_t = close - pd.Timedelta(seconds=80)            # 15:58:40, after Williams closes at close - 2 min
-                cm.note(s, f"{'Williams vēl izmantoja pirktspēju' if SHARED else 'Nepietika pirktspējas'}: slēgumā {now_qty}, atlikušās {want - now_qty} pērk {rest_t:%H:%M:%S}.")
-                cm.save(BOT, s, (TITLE, journal))
-                cm.sleep_until(rest_t)
-                try:
-                    o2 = api.market_order(TRADE, "buy", want - now_qty, f"{OID}-{day}-rest")
-                    s["rest_order_id"] = o2["id"]
-                except ApiError as e:
-                    cm.note(s, f"Atlikušo daļu nopirkt neizdevās: {str(e)[:120]}")
+            n = min(want, int(0.95 * bp / tp)) if bp > 0 else want
+            s["action"] = f"pērk {n} {TRADE} pirms slēguma"
+            if n > 0 and send(api, s, "buy", n, day):
+                got = s["filled"]["qty"]
+                cm.message(f"{NAME}, {pd.Timestamp(day):%d.%m.} (mācību konts, nav īsta nauda): šodien NOPIRKA {FUND} "
+                           f"pirms slēguma (~{cm.usd(got * tp)}), jo cena nokritās ({', '.join(LABELS[k] for k in new)}). "
+                           f"Tas turēs, līdz cena atgūsies (parasti 2–7 dienas).")
+            else:
+                cm.message(f"{NAME}, {pd.Timestamp(day):%d.%m.} (mācību konts): gribēja pirkt {TRADE}, bet orderis neizpildījās. Pasaki Claude.")
         elif not new and qty > 0:
-            o = api.market_order(TRADE, "sell", qty, f"{OID}-{day}-sell", tif="cls")
             avg = float(pos["avg_entry_price"])
-            s["action"] = f"pārdod {qty} {TRADE} slēgumā"; s["order_id"] = o["id"]
-            cm.message(f"{NAME}, {pd.Timestamp(day):%d.%m.} (mācību konts, nav īsta nauda): šodien PĀRDOD {TRADE} slēgumā. "
-                       f"Pirka par {avg:.2f}, tagad ap {tp:.2f}: aptuveni {'+' if tp >= avg else '−'}{cm.usd((tp - avg) * qty)}. "
+            s["action"] = f"pārdod {qty} {TRADE} pirms slēguma"
+            ok = send(api, s, "sell", qty, day)
+            if ok: tp = s["filled"]["price"] or tp
+            cm.message(f"{NAME}, {pd.Timestamp(day):%d.%m.} (mācību konts, nav īsta nauda): šodien {'PĀRDEVA' if ok else 'neizdevās pārdot'} {TRADE} pirms slēguma. "
+                       f"Pirka par {avg:.2f}, {'pārdeva par' if ok else 'cena tagad'} {tp:.2f}: aptuveni {'+' if tp >= avg else '−'}{cm.usd((tp - avg) * qty)}. "
                        f"Kontā {WITH}ap {cm.usd(eq)}.")
         else:
             s["action"] = "tur pozīciju" if qty else "paliek bez pozīcijas"
